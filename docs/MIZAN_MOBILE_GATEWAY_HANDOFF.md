@@ -49,3 +49,21 @@ Upstream two-way loopback on the HONOR X6c (Android 15, Orange Egypt, Shizuku 13
 Backend branch: `mizan-mobile-gateway-integration`, commit `c23d1c323b233890f9a2f72f608e961d68abc444`. Its handoff records the Worker test commands and exit codes. The backend integration branch does not match the repository's production deployment push triggers.
 
 When the Mizan app is the default dialer and one cellular call is present, use **Answer on phone** in the incoming-call screen to bypass the bridge. The button is also available after a failed pre-answer setup. Disable takeover to hand the dialer role back.
+
+## Android verification
+
+Tested source commit `0f8ea9d4dd60bfdbfa885d4fad1ef2e7ff15cf33`.
+
+| Command or acceptance item | Result |
+| --- | --- |
+| `ABIS=arm64-v8a APP_PLATFORM=android-30 sip-pjsua2/native/build-pjsua2.sh` | PASS (0), ARM64 pjsua2 2.17 and verified dependency archives |
+| `./gradlew :sip:test :gateway:test :app:assembleMizanDebug :app:assembleSipDebug --offline --max-workers=2` | PASS (0), 22 SIP tests and 20 bridge tests, both debug APKs assembled |
+| `./gradlew :app:testMizanDebugUnitTest :app:testSipDebugUnitTest --offline --max-workers=2 --continue` | PASS (0), 75 Mizan and 97 SIP app tests |
+| `apksigner verify --print-certs` and `aapt dump badging` | PASS (0), valid debug signature, Mizan application ID and `arm64-v8a` |
+| First SDK install and first compile | FAIL (1), obsolete SDK package selector and a Kotlin visibility error. Corrected in the passing build above. |
+| Install on HONOR and connect to staging | BLOCKED, no handset was attached to the Codespace and no test Worker was deployed in this session |
+| Physical voice, echo, disconnect, tenant dashboard, no answer on provider failure, and role restoration | NOT TESTED on the handset for this APK |
+
+The APK and checksum are in `app/build/mizan-pilot/` in the Codespace. Download `mizan-mobile-gateway-arm64-debug.apk` using the IDE file explorer. Its SHA-256 is `cfa8278590ca9b0030fb8426b0d3447e6252208574af526baeab5842dd266cc3`. A GitHub release asset upload was rejected by automatic approval review. The artifact was kept in the Codespace.
+
+The debug flavor still includes the shared SIP dependencies and is about 39 MiB. No public release or production Worker deployment was made. Android SDK command-line tools, native libraries and intermediate artifacts stay outside tracked source.
