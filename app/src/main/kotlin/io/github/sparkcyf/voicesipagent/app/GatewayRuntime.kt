@@ -4,7 +4,14 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
+import android.os.PowerManager
+import io.github.sparkcyf.voicesipagent.mizan.MizanCredentialStore
+import io.github.sparkcyf.voicesipagent.mizan.MizanCredentials
+import io.github.sparkcyf.voicesipagent.mizan.MizanDeviceInfo
+import io.github.sparkcyf.voicesipagent.mizan.MizanEndpoint
+import io.github.sparkcyf.voicesipagent.mizan.MizanServer
 import android.os.Build
 import android.os.SystemClock
 import android.telecom.TelecomManager
@@ -34,6 +41,7 @@ import io.github.sparkcyf.voicesipagent.sip.SipConfig
 import io.github.sparkcyf.voicesipagent.sip.SipLog
 import io.github.sparkcyf.voicesipagent.sip.SipUserAgent
 import io.github.sparkcyf.voicesipagent.telephony.CellularEndpoint
+import io.github.sparkcyf.voicesipagent.telephony.CellularLeg
 import io.github.sparkcyf.voicesipagent.telephony.DefaultSim
 import io.github.sparkcyf.voicesipagent.telephony.SimSlot
 import io.github.sparkcyf.voicesipagent.telephony.CallSnapshot
@@ -108,6 +116,13 @@ class GatewayRuntime private constructor(context: Context) {
     private val app = context.applicationContext
     private val worker = newWorker()
     val settingsStore = SettingsStore(app)
+    private val mizanStore by lazy { MizanCredentialStore(app) }
+    private val _mizanDeviceId = MutableStateFlow(
+        if (BuildConfig.MIZAN_EDITION) mizanStore.load()?.deviceId else null,
+    )
+    val mizanDeviceId: StateFlow<String?> = _mizanDeviceId
+    private val _mizanEnrollmentMessage = MutableStateFlow("")
+    val mizanEnrollmentMessage: StateFlow<String> = _mizanEnrollmentMessage
     private val _settings = MutableStateFlow(settingsStore.load())
     val settingsFlow: StateFlow<GatewaySettings> = _settings
     val settings: GatewaySettings get() = _settings.value
@@ -124,7 +139,7 @@ class GatewayRuntime private constructor(context: Context) {
     val dialerMessage: StateFlow<String> = _dialerMessage
 
     val shizuku = ShizukuConnector(app) { AppLog.i(it) }
-    private fun audioFormat() = if (settings.sipStack == SipStack.PJSUA2)
+    private fun audioFormat() = if (!BuildConfig.MIZAN_EDITION && settings.sipStack == SipStack.PJSUA2)
         PcmFormat.WIDEBAND else PcmFormat.NARROWBAND
 
     private val _directMuteIncompatible = MutableStateFlow(settingsStore.directMuteIncompatible())
@@ -150,6 +165,52 @@ class GatewayRuntime private constructor(context: Context) {
     )
     /** [SipUserAgent] or [PjsipEndpoint], per [GatewaySettings.sipStack]. */
     private var sip: CallEndpoint? = null
+    private val mizanEndpoint by lazy {
+        MizanEndpoint(
+            credentialsProvider = mizanStore::load,
+            deviceInfo = {
+                val h = health.value
+                MizanDeviceInfo(
+                    appVersion = BuildConfig.VERSION_NAME,
+                    androidSdk = Build.VERSION.SDK_INT,
+                    shizuku = h.shizuku.name.lowercase(),
+                    audioReady = h.audioReady && h.callAccessReady,
+                    networkQuality = networkState(),
+                    batteryOptimized = !app.getSystemService(PowerManager::class.java)
+                        .isIgnoringBatteryOptimizations(app.packageName),
+                )
+            },
+            logger = { AppLog.i(it) },
+        ).also { endpoint ->
+            endpoint.addStatusListener { source, status -> sipStatus(source, status) }
+        }
+    }
+
+    fun saveMizanDevice(server: String, deviceId: String, secret: String) = worker.execute {
+        if (!BuildConfig.MIZAN_EDITION) return@execute
+        _mizanEnrollmentMessage.value = when {
+            settings.takeover || hasActiveWork() -> "Turn off takeover and end any calls first."
+            MizanServer.normalize(server) == null -> "Enter a valid HTTPS server URL."
+            !MizanServer.validDeviceId(deviceId) -> "Enter a valid device ID."
+            !MizanServer.validSecret(secret) -> "Enter a valid device secret."
+            !mizanStore.save(MizanCredentials(server, deviceId, secret)) -> "Could not save device credentials."
+            else -> {
+                _mizanDeviceId.value = deviceId.trim()
+                "Device saved. Turn on takeover to verify the connection."
+            }
+        }
+    }
+
+    fun clearMizanDevice() = worker.execute {
+        if (!BuildConfig.MIZAN_EDITION) return@execute
+        if (settings.takeover || hasActiveWork()) {
+            _mizanEnrollmentMessage.value = "Turn off takeover and end any calls first."
+            return@execute
+        }
+        mizanStore.clear()
+        _mizanDeviceId.value = null
+        _mizanEnrollmentMessage.value = "Device credentials removed from this phone."
+    }
     /** Includes socket cleanup still queued after a bounded stop wait. */
     private var sipSocketRelease = CompletableFuture.completedFuture(Unit)
     private var bridge: CallBridge? = null
@@ -220,6 +281,15 @@ class GatewayRuntime private constructor(context: Context) {
     fun start() = worker.execute {
         if (started) return@execute
         started = true
+        if (BuildConfig.MIZAN_EDITION) {
+            cellular.onMissedCellularCall = {
+                worker.execute {
+                    if (settings.takeover && !_health.value.loopbackTest && sip is MizanEndpoint) {
+                        mizanEndpoint.reportMissedCall()
+                    }
+                }
+            }
+        }
         cellular.onCallsChanged = { snapshot ->
             _health.update { it.copy(calls = snapshot, inCallServiceBound = CellularEndpoint.isInCallServiceBound) }
             worker.execute {
@@ -517,7 +587,7 @@ class GatewayRuntime private constructor(context: Context) {
             h.shizuku != ShizukuConnector.State.CONNECTED -> shizukuProblem(h.shizuku)
             !access -> c.accessProblem!!
             !audio -> "Selected call audio unavailable: ${h.privilegedDetail}"
-            !h.loopbackTest && !h.sip.ready -> "SIP unavailable: ${h.sip.detail}"
+            !h.loopbackTest && !h.sip.ready -> "${if (BuildConfig.MIZAN_EDITION) "Mizan" else "SIP"} unavailable: ${h.sip.detail}"
             else -> "Gateway ready"
         }
         val ready = c.problem == null && (h.loopbackTest || h.sip.ready)
@@ -527,7 +597,7 @@ class GatewayRuntime private constructor(context: Context) {
             audioReady = audio, cellularReady = ready, readinessDetail = detail, sims = sims, systemSimSlot = systemSim,
             simWarning = simWarning(settings.defaultSimSlot, sims, systemSim)) }
         cellular.setReadiness(ready, detail)
-        updateSipHold(c.problem)
+        if (!BuildConfig.MIZAN_EDITION) updateSipHold(c.problem)
         syncForegroundService()
     }
 
@@ -691,7 +761,7 @@ class GatewayRuntime private constructor(context: Context) {
 
     private fun sipStatus(endpoint: CallEndpoint, status: EndpointStatus) = worker.execute {
         if (sip !== endpoint) return@execute
-        _health.update { it.copy(sip = status) }
+        _health.update { it.copy(sip = if (BuildConfig.MIZAN_EDITION) endpoint.status else status) }
         updateReadiness()
     }
 
@@ -704,6 +774,12 @@ class GatewayRuntime private constructor(context: Context) {
         val s = settings
         if (!s.takeover) {
             _health.update { it.copy(sip = EndpointStatus(false, "takeover off")) }
+            return
+        }
+        if (BuildConfig.MIZAN_EDITION) {
+            sip = mizanEndpoint
+            mizanEndpoint.start()
+            _health.update { it.copy(sip = mizanEndpoint.status) }
             return
         }
         if (!s.sipConfigured) {
@@ -806,6 +882,7 @@ class GatewayRuntime private constructor(context: Context) {
         val release = releaseLibrary || tlsChanged
         try {
             when (val s = previous) {
+                is MizanEndpoint -> s.stop()
                 is SipUserAgent -> trackSipSocketRelease(s.stop())
                 is PjsipEndpoint -> {
                     // Keep the SIP socket only if pjsua2 is about to take it over again.
@@ -828,8 +905,20 @@ class GatewayRuntime private constructor(context: Context) {
         sipSocketRelease = CompletableFuture.allOf(sipSocketRelease, released).thenApply { }
     }
 
+    private fun networkState(): String {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "offline"
+        return when {
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) -> "unvalidated"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi_validated"
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular_validated"
+            else -> "validated"
+        }
+    }
+
     private fun refreshSipRegistration() {
         when (val s = sip) {
+            is MizanEndpoint -> s.refresh()
             is SipUserAgent -> s.refreshRegistration()
             is PjsipEndpoint -> s.refreshRegistration()
         }
@@ -840,6 +929,18 @@ class GatewayRuntime private constructor(context: Context) {
         val cm = app.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             private var lastAddrs: String? = null
+            override fun onLost(network: Network) {
+                if (BuildConfig.MIZAN_EDITION) worker.execute {
+                    if (networkCallback === this && networkState() == "offline") (sip as? MizanEndpoint)?.networkLost()
+                }
+            }
+
+            override fun onAvailable(network: Network) {
+                if (BuildConfig.MIZAN_EDITION) worker.execute {
+                    if (networkCallback === this) (sip as? MizanEndpoint)?.refresh()
+                }
+            }
+
             override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) {
                 if (networkCallback !== this) return
                 val addrs = lp.linkAddresses.joinToString { it.address.hostAddress.orEmpty() }
@@ -882,10 +983,13 @@ class GatewayRuntime private constructor(context: Context) {
         val sideB: CallEndpoint? = if (loopback) EchoEndpoint(format = audioFormat()).also { echo = it } else sip
         if (sideB == null) {
             bridge = null
-            AppLog.i("bridge idle: SIP not configured")
+            AppLog.i("bridge idle: voice endpoint not configured")
             return
         }
-        val inboundTarget = s.inboundTarget.ifBlank { s.username }
+        val inboundTarget = when {
+            BuildConfig.MIZAN_EDITION -> if (loopback) "mizan-loopback" else "mizan"
+            else -> s.inboundTarget.ifBlank { s.username }.ifBlank { if (loopback) "loopback" else "" }
+        }
         val b = CallBridge(
             sideA = cellular,
             sideB = sideB,
@@ -901,6 +1005,9 @@ class GatewayRuntime private constructor(context: Context) {
                 cellular.isEmergencyNumber(n) -> HangupCause.FORBIDDEN
                 else -> null
             } },
+            releaseUnansweredA = if (BuildConfig.MIZAN_EDITION && !loopback) {
+                { leg -> (leg as CellularLeg).releaseUnanswered() }
+            } else null,
             log = { AppLog.i("bridge: $it") },
         )
         b.addListener { session ->

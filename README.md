@@ -1,5 +1,10 @@
 # Voice SIP Agent
 
+The Mizan Mobile Gateway Android edition connects incoming SIM calls to Mizan Voice over WSS.
+See [the pilot handoff](docs/MIZAN_MOBILE_GATEWAY_HANDOFF.md) for setup, supported reception behavior,
+ARM64 builds and test status.
+
+
 [中文说明](README.zh.md)
 
 Turn an **unrooted** Android 11+ phone into a single-line **cellular ↔ SIP gateway**. The phone registers to your PBX

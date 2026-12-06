@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.sparkcyf.voicesipagent.privileged.ShizukuConnector
 
@@ -38,7 +39,7 @@ class GatewayDialerActivity : DialerRoleActivity() {
                 Scaffold { inset ->
                     Column(Modifier.fillMaxSize().padding(inset).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("Voice SIP Agent", style = MaterialTheme.typography.headlineSmall)
+                        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
                         Text(health.calls.summary)
                         Text(if (health.session == null) "No gateway session" else "Gateway bridge active")
                         // Avoid putting server names or low-level failure details on a locked screen.
@@ -46,14 +47,24 @@ class GatewayDialerActivity : DialerRoleActivity() {
                             health.takeoverOffPending -> "Gateway will turn off after current calls end."
                             health.takeoverOnPending -> "Gateway will turn on after current calls end."
                             health.dialerChangePending -> "Waiting for current calls to end before changing the dialer."
-                            !health.takeover -> "Gateway is off. Switch to your usual dialer to handle calls."
-                            health.cellularReady -> "Gateway is ready to bridge calls through the PBX."
-                            else -> "Gateway is unavailable. Open configuration or switch to your usual dialer."
+                            !health.takeover -> "Gateway is off."
+                            health.cellularReady -> if (BuildConfig.MIZAN_EDITION)
+                                "Gateway is ready to route calls to Mizan." else "Gateway is ready to bridge calls through the PBX."
+                            else -> "Gateway is unavailable."
                         })
                         Button(onClick = { setTakeoverFromUi(!settings.takeover) }, enabled = !health.dialerChangeRunning) {
                             Text(if (settings.takeover) "Turn takeover off" else "Turn takeover on")
                         }
-                        Text("For manual calls, restore your usual phone app or choose one in system Settings.")
+                        if (BuildConfig.MIZAN_EDITION && health.holdsDialer && health.calls.count == 1) {
+                            if (health.calls.incoming) {
+                                Button(onClick = runtime.cellular::answerSingleCallManually) { Text("Answer on phone") }
+                            }
+                            OutlinedButton(onClick = runtime.cellular::endSingleCallManually) {
+                                Text(if (health.calls.incoming) "Decline call" else "End call")
+                            }
+                        } else {
+                            Text("Restore your usual phone app or choose one in system Settings.")
+                        }
                         if (health.holdsDialer && settings.takeover && health.shizuku == ShizukuConnector.State.CONNECTED) {
                             Button(onClick = ::switchDialer, enabled = !health.dialerChangeRunning) { Text("Restore previous dialer") }
                         }

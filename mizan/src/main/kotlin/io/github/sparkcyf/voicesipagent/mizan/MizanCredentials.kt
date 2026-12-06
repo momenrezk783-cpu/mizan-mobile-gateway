@@ -25,21 +25,21 @@ data class MizanCredentials(
 }
 
 object MizanServer {
-    private val DEVICE = Regex("^dv_[0-9a-fA-F-]{36}$")
-    private val ID = Regex("^[A-Za-z0-9_-]{8,128}$")
+    private val DEVICE = Regex("^dv_[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+    private val SECRET = Regex("^mzd_[0-9a-f]{64}$")
 
     fun normalize(url: String): String? = try {
         val trimmed = url.trim().trimEnd('/')
         val uri = URI(trimmed)
         // Outbound WSS only: the control plane is never a cleartext endpoint.
         if (uri.scheme != "https" || uri.host.isNullOrBlank() || uri.userInfo != null ||
-            uri.query != null || uri.fragment != null) null
+            !uri.rawPath.isNullOrEmpty() || uri.query != null || uri.fragment != null) null
         else trimmed
     } catch (_: Exception) { null }
 
     fun validDeviceId(id: String): Boolean = DEVICE.matches(id.trim())
 
-    fun validSecret(secret: String): Boolean = secret.trim().startsWith("mzd_") && ID.matches(secret.trim().removePrefix("mzd_"))
+    fun validSecret(secret: String): Boolean = SECRET.matches(secret.trim())
 }
 
 /**
@@ -73,7 +73,7 @@ class MizanCredentialStore(context: Context) {
     }
 
     fun clear() {
-        prefs.edit().remove("secret_sealed").apply()
+        prefs.edit().clear().apply()
     }
 
     private fun key(): SecretKey {

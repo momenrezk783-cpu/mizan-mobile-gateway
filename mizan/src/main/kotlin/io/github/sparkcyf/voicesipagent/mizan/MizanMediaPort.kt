@@ -12,7 +12,7 @@ import kotlin.math.abs
  * WebSocket (16 kHz linear16 uplink, WAV/MP3 24 kHz downlink).
  *
  * Both directions are bounded: TTS packets that arrive faster than the call can
- * play are dropped oldest-first, and the uplink queue has a hard 500 ms cap so a
+ * play are capped at 30 seconds, preserving the beginning of a buffered reply, and the uplink queue has a hard 500 ms cap so a
  * stalled socket cannot grow memory without limit.
  */
 class MizanMediaPort(
@@ -24,7 +24,7 @@ class MizanMediaPort(
 ) : MediaPort {
     override val isClockSource = false
 
-    private val outbound = ArrayBlockingQueue<ShortArray>(50)
+    private val outbound = ArrayBlockingQueue<ShortArray>(1_500)
     private val uplink = PcmResampler(format.sampleRate, targetUplinkRate)
     private var downlink = PcmResampler(24_000, format.sampleRate)
     private var downlinkRate = 24_000
@@ -33,6 +33,7 @@ class MizanMediaPort(
     private var voicedRun = 0
     private var lastBargeIn = 0L
     private var lastOutboundAt = 0L
+    private var interrupted = false
     private var droppedOutbound = 0L
 
     val framesSent = AtomicLong()
@@ -44,8 +45,8 @@ class MizanMediaPort(
     }
 
     override fun readFrame(): ShortArray {
-        val frame = outbound.poll() ?: format.silence()
-        if (frame !== null) lastOutboundAt = System.currentTimeMillis()
+        val frame = outbound.poll() ?: return format.silence()
+        lastOutboundAt = android.os.SystemClock.elapsedRealtime()
         return frame
     }
 
@@ -60,7 +61,7 @@ class MizanMediaPort(
 
     @Synchronized
     fun onDecoded(audio: DecodedAudio) {
-        if (audio.samples.isEmpty()) return
+        if (interrupted || audio.samples.isEmpty()) return
         if (audio.sampleRate != downlinkRate) {
             downlink = PcmResampler(audio.sampleRate, format.sampleRate)
             downlinkRate = audio.sampleRate
@@ -74,8 +75,6 @@ class MizanMediaPort(
         while (offset + format.frameSamples <= merged.size) {
             val frame = merged.copyOfRange(offset, offset + format.frameSamples)
             if (!outbound.offer(frame)) {
-                outbound.poll()
-                outbound.offer(frame)
                 dropped.incrementAndGet()
                 droppedOutbound++
             }
@@ -83,6 +82,16 @@ class MizanMediaPort(
             offset += format.frameSamples
         }
         chunk = if (offset < merged.size) merged.copyOfRange(offset, merged.size) else ShortArray(0)
+    }
+
+    @Synchronized
+    fun beginReply() { interrupted = false }
+
+    @Synchronized
+    fun finishReply() {
+        if (!interrupted && chunk.isNotEmpty()) outbound.offer(chunk.copyOf(format.frameSamples))
+        chunk = ShortArray(0)
+        downlink.reset()
     }
 
     @Synchronized
@@ -109,16 +118,21 @@ class MizanMediaPort(
             if (value > peak) peak = value
         }
         if (peak > BARGE_IN_PEAK) voicedRun++ else voicedRun = 0
-        val now = System.currentTimeMillis()
-        val speakingRecently = outbound.isNotEmpty() || now - lastOutboundAt < 600
+        val now = android.os.SystemClock.elapsedRealtime()
+        val speakingRecently = outbound.isNotEmpty() || (lastOutboundAt > 0 && now - lastOutboundAt < 200)
         if (voicedRun >= 4 && speakingRecently && now - lastBargeIn > 900) {
             lastBargeIn = now
             voicedRun = 0
-            clearDownlink()
+            synchronized(this) {
+                interrupted = true
+                clearDownlink()
+            }
             onBargeIn()
             log("barge-in detected; interrupted agent audio")
         }
     }
+
+    fun hasQueuedAudio(): Boolean = outbound.isNotEmpty()
 
     fun stats(): String =
         "sent=${framesSent.get()} received=${framesReceived.get()} dropped=${dropped.get()} downlinkQueue=${outbound.size}"

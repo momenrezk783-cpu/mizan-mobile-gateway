@@ -2,7 +2,9 @@ package io.github.sparkcyf.voicesipagent.mizan
 
 import android.media.MediaCodec
 import android.media.MediaFormat
-import java.nio.ByteBuffer
+import android.media.MediaDataSource
+import android.media.MediaExtractor
+import android.os.SystemClock
 import java.nio.ByteOrder
 
 data class DecodedAudio(val samples: ShortArray, val sampleRate: Int, val channels: Int = 1)
@@ -21,7 +23,6 @@ object AudioPacketDecoder {
         return when {
             WavDecoder.looksLikeWav(bytes) -> WavDecoder.decode(bytes)
             looksLikeMp3(bytes) -> Mp3Decoder.decode(bytes)
-            (bytes.size and 1) == 0 -> DecodedAudio(rawPcm16(bytes), 24_000, 1)
             else -> null
         }
     }
@@ -31,15 +32,7 @@ object AudioPacketDecoder {
         return bytes.size >= 2 && (bytes[0].toInt() and 0xff) == 0xff && (bytes[1].toInt() and 0xe0) == 0xe0
     }
 
-    private fun rawPcm16(bytes: ByteArray): ShortArray {
-        val out = ShortArray(bytes.size / 2)
-        for (i in out.indices) {
-            val lo = bytes[2 * i].toInt() and 0xff
-            val hi = bytes[2 * i + 1].toInt()
-            out[i] = ((hi shl 8) or lo).toShort()
-        }
-        return out
-    }
+
 }
 
 object WavDecoder {
@@ -49,17 +42,18 @@ object WavDecoder {
     fun decode(bytes: ByteArray): DecodedAudio? {
         if (!looksLikeWav(bytes) || bytes.size > 8 * 1024 * 1024) return null
         var position = 12
-        var channels = 1
-        var sampleRate = 24_000
-        var bits = 16
+        var channels = 0
+        var sampleRate = 0
+        var bits = 0
         var dataStart = -1
         var dataLength = 0
         while (position + 8 <= bytes.size) {
             val id = ascii(bytes, position, 4)
             val length = leInt(bytes, position + 4)
-            if (length < 0) return null
             val body = position + 8
+            if (length < 0 || length > bytes.size - body) return null
             if (id == "fmt " && length >= 16 && body + 16 <= bytes.size) {
+                if (leShort(bytes, body) != 1) return null
                 channels = leShort(bytes, body + 2)
                 sampleRate = leInt(bytes, body + 4)
                 bits = leShort(bytes, body + 14)
@@ -127,29 +121,45 @@ object Mp3Decoder {
     fun decode(input: ByteArray): DecodedAudio? {
         if (input.size > MAX_BYTES) return null
         var codec: MediaCodec? = null
+        val extractor = MediaExtractor()
+        val source = object : MediaDataSource() {
+            override fun getSize(): Long = input.size.toLong()
+            override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+                if (position < 0 || position >= input.size) return -1
+                val start = position.toInt()
+                val count = minOf(size, input.size - start)
+                input.copyInto(buffer, offset, start, start + count)
+                return count
+            }
+            override fun close() = Unit
+        }
         return try {
+            extractor.setDataSource(source)
+            if (extractor.trackCount != 1) return null
+            val track = extractor.getTrackFormat(0)
+            if (track.getString(MediaFormat.KEY_MIME) != "audio/mpeg") return null
+            extractor.selectTrack(0)
             codec = MediaCodec.createDecoderByType("audio/mpeg")
-            codec.configure(MediaFormat.createAudioFormat("audio/mpeg", 24_000, 1), null, null, 0)
+            codec.configure(track, null, null, 0)
             codec.start()
-            val out = ShortBuffer(MAX_BYTES / 2)
-            var sampleRate = 24_000
-            var channels = 1
-            var offset = 0
+            val out = ShortBuffer(4096)
+            var sampleRate = track.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channels = track.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var inputDone = false
             val info = MediaCodec.BufferInfo()
-            val deadline = System.currentTimeMillis() + 15_000
-            while (System.currentTimeMillis() < deadline) {
+            val deadline = SystemClock.elapsedRealtime() + 3_000
+            while (SystemClock.elapsedRealtime() < deadline) {
                 if (!inputDone) {
                     val index = codec.dequeueInputBuffer(10_000)
                     if (index >= 0) {
                         val buffer = codec.getInputBuffer(index) ?: continue
                         buffer.clear()
-                        val count = minOf(buffer.remaining(), input.size - offset)
-                        if (count > 0) buffer.put(input, offset, count)
-                        offset += count
-                        inputDone = offset >= input.size
-                        codec.queueInputBuffer(index, 0, count, 0,
+                        val count = extractor.readSampleData(buffer, 0)
+                        inputDone = count < 0
+                        codec.queueInputBuffer(index, 0, count.coerceAtLeast(0),
+                            extractor.sampleTime.coerceAtLeast(0),
                             if (inputDone) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+                        if (!inputDone) extractor.advance()
                     }
                 }
                 when (val index = codec.dequeueOutputBuffer(info, 10_000)) {
@@ -173,13 +183,14 @@ object Mp3Decoder {
                 }
             }
             val samples = out.toArray()
-            if (samples.isEmpty()) return null
+            if (samples.isEmpty() || sampleRate !in 8_000..48_000 || channels !in 1..2) return null
             DecodedAudio(downmix(samples, channels), sampleRate, 1)
         } catch (_: Throwable) {
             null
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
+            runCatching { extractor.release() }
         }
     }
 
@@ -200,7 +211,7 @@ object Mp3Decoder {
 
         fun append(source: java.nio.ShortBuffer) {
             val count = source.remaining()
-            if (size + count > data.size) data = data.copyOf((size + count).coerceAtMost(MAX_BYTES / 2))
+            if (size + count > data.size) data = data.copyOf(maxOf(data.size * 2, size + count).coerceAtMost(MAX_BYTES / 2))
             if (size + count > data.size) return // hard cap
             source.get(data, size, count)
             size += count

@@ -79,7 +79,7 @@ class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("gateway", Context.MODE_PRIVATE)
 
     fun load(): GatewaySettings = GatewaySettings(
-        takeover = prefs.getBoolean("takeover", true),
+        takeover = prefs.getBoolean("takeover", !BuildConfig.MIZAN_EDITION),
         keepDefaultDialer = prefs.getBoolean("keep_default_dialer", false),
         muteEarpiece = prefs.getBoolean("mute_earpiece", true),
         server = prefs.getString("server", "")!!,

@@ -22,6 +22,19 @@ android {
         }
     }
 
+    flavorDimensions += "edition"
+    productFlavors {
+        create("sip") {
+            dimension = "edition"
+            buildConfigField("boolean", "MIZAN_EDITION", "false")
+        }
+        create("mizan") {
+            dimension = "edition"
+            applicationIdSuffix = ".mizan"
+            buildConfigField("boolean", "MIZAN_EDITION", "true")
+        }
+    }
+
     // Release signing comes from ~/.gradle/gradle.properties (never from the repo); without it the
     // release APK is built unsigned.
     val signingProps = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
@@ -50,6 +63,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources.excludes += "META-INF/*.kotlin_module"

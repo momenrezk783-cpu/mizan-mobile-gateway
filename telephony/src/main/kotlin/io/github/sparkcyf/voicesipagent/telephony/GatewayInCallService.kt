@@ -15,6 +15,7 @@ open class GatewayInCallService : InCallService() {
     @Suppress("DEPRECATION")
     private fun legacyMicrophoneMuted(): Boolean? = callAudioState?.isMuted
     protected open val isDialerService = false
+    internal val providesDialerUi get() = isDialerService
     internal val serviceDescription: String
         get() = if (isDialerService) "default-dialer InCallService" else "companion InCallService"
     override fun onCreate() {

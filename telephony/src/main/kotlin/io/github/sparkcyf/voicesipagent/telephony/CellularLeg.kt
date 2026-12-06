@@ -206,6 +206,17 @@ class CellularLeg internal constructor(
         }
     }
 
+    /** Release bridge ownership without rejecting the ringing call or muting a manual answer. */
+    fun releaseUnanswered() {
+        main.post { releaseRingingOnMain() }
+    }
+
+    internal fun releaseRingingOnMain(): Boolean {
+        if (direction != LegDirection.INBOUND || answerRequested || stopping) return false
+        finish(HangupCause.CANCELLED)
+        return true
+    }
+
     override fun hangup(cause: HangupCause) {
         main.post {
             if (state == LegState.ENDED) return@post

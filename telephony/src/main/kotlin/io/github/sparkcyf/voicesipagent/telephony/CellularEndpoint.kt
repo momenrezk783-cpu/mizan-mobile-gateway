@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.telecom.Call
 import android.telecom.TelecomManager
+import android.telecom.VideoProfile
 import android.telephony.TelephonyManager
 import io.github.sparkcyf.voicesipagent.voice.CallEndpoint
 import io.github.sparkcyf.voicesipagent.voice.CallLeg
@@ -261,9 +262,41 @@ class CellularEndpoint(
         return if (slot == null) excluded.isEmpty() else slot !in excluded
     }
 
+    var onMissedCellularCall: (() -> Unit)? = null
+
+    fun answerSingleCallManually() {
+        main.post {
+            if (service?.providesDialerUi != true) return@post
+            val call = observed.keys.singleOrNull { it.telecomState != Call.STATE_DISCONNECTED } ?: return@post
+            if (call.telecomState != Call.STATE_RINGING || !isCellular(call)) return@post
+            if (legs[call]?.releaseRingingOnMain() == false) return@post
+            runCatching { call.answer(VideoProfile.STATE_AUDIO_ONLY) }
+                .onFailure { log("Could not answer cellular call manually") }
+        }
+    }
+
+    fun endSingleCallManually() {
+        main.post {
+            if (service?.providesDialerUi != true) return@post
+            val call = observed.keys.singleOrNull { it.telecomState != Call.STATE_DISCONNECTED } ?: return@post
+            if (!isCellular(call)) return@post
+            runCatching {
+                if (call.telecomState == Call.STATE_RINGING) {
+                    legs[call]?.releaseRingingOnMain()
+                    call.reject(false, null)
+                } else call.disconnect()
+            }.onFailure { log("Could not end cellular call manually") }
+        }
+    }
+
     internal fun onCallRemoved(source: GatewayInCallService, call: Call) {
         if (source !== service) return
-        observed.remove(call)?.let { runCatching { call.unregisterCallback(it) } }
+        val wasObserved = observed.remove(call)
+        wasObserved?.let { runCatching { call.unregisterCallback(it) } }
+        if (wasObserved != null && call.details.callDirection == Call.Details.DIRECTION_INCOMING &&
+            call.details.disconnectCause.code == android.telecom.DisconnectCause.MISSED && isCellular(call)) {
+            onMissedCellularCall?.invoke()
+        }
         legs.remove(call)?.onRemoved()
         reportCalls()
     }

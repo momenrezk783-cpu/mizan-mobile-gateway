@@ -141,7 +141,7 @@ class GatewayService : Service() {
             // server may skip a running app, so opening the activity is the reconnect path.
             h.shizuku == ShizukuConnector.State.SHIZUKU_NOT_RUNNING -> "Shizuku is not running. Start Shizuku, then tap here to reconnect."
             !h.privilegedReady -> "Setup needed · Shizuku ${h.shizuku.name.lowercase()}"
-            !h.sip.ready -> "SIP: ${h.sip.detail}"
+            !h.sip.ready -> "${if (BuildConfig.MIZAN_EDITION) "Mizan" else "SIP"}: ${h.sip.detail}"
             else -> "Ready · ${h.sip.detail}"
         }
 

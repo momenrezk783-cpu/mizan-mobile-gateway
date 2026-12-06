@@ -12,7 +12,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ThreadLocalRandom
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.atomic.AtomicInteger
 
 data class MizanDeviceInfo(
@@ -58,7 +59,8 @@ class MizanEndpoint(
 
     private val statusListeners = CopyOnWriteArrayList<EndpointStatusListener>()
     private val ids = AtomicInteger(1)
-    private val beatStarted = AtomicBoolean(false)
+    private var nextBeat: ScheduledFuture<*>? = null
+    private var generation = 0L
 
     override fun setIncomingCallHandler(handler: IncomingCallHandler?) {
         // Outbound-only endpoint: the cellular leg owns the caller side.
@@ -72,24 +74,42 @@ class MizanEndpoint(
         statusListeners.remove(listener)
     }
 
+    @Synchronized
     fun start() {
         if (!running) {
             running = true
+            generation++
+            tenantSlug = null
             consecutiveFailures = 0
             setStatus(false, "Connecting to Mizan")
             scheduleBeat(0)
         }
     }
 
+    @Synchronized
     fun stop() {
         running = false
+        generation++
+        nextBeat?.cancel(false)
+        nextBeat = null
         activeLeg?.onEndpointClosed()
         activeLeg = null
         setStatus(false, "Mizan disabled")
     }
 
+    @Synchronized
     fun refresh() {
-        if (running) scheduleBeat(0)
+        if (!running) return
+        generation++
+        nextBeat?.cancel(false)
+        scheduleBeat(0)
+    }
+
+    @Synchronized
+    fun networkLost() {
+        if (!running) return
+        setStatus(false, "Network unavailable")
+        refresh()
     }
 
     override fun dial(target: String, caller: io.github.sparkcyf.voicesipagent.voice.Party, line: Int?): CallLeg {
@@ -130,29 +150,41 @@ class MizanEndpoint(
 
     internal fun onHumanHandoff() = onHumanHandoff.invoke()
 
+    fun reportMissedCall() {
+        event("missed-${java.util.UUID.randomUUID()}", "call_missed", null, null, null)
+    }
+
     internal fun event(eventId: String, type: String, sessionId: String?, outcome: String?, detail: String?) {
         val api = apiOrNull() ?: return
         worker.execute { api.event(eventId, type, sessionId, outcome, detail) }
     }
 
     private fun scheduleBeat(delayMillis: Long) {
-        if (!running) return
-        if (!beatStarted.compareAndSet(false, true)) return
-        scheduler.schedule({ beat() }, delayMillis, TimeUnit.MILLISECONDS)
+        val expectedGeneration = generation
+        nextBeat = scheduler.schedule({ beat(expectedGeneration) }, delayMillis, TimeUnit.MILLISECONDS)
     }
 
-    private fun beat() {
-        beatStarted.set(false)
-        if (!running) return
+    private fun beat(expectedGeneration: Long) {
         val api = apiOrNull()
         if (api == null) {
-            setStatus(false, "Mizan enrollment required")
-            scheduleBeat(30_000)
+            synchronized(this) {
+                if (expectedGeneration != generation) return
+                setStatus(false, "Mizan enrollment required")
+                scheduleBeat(30_000)
+            }
             return
         }
+        val result = readHeartbeat(api)
+        synchronized(this) {
+            if (expectedGeneration != generation) return
+            applyHeartbeat(result)
+        }
+    }
+
+    private fun readHeartbeat(api: MizanApi): MizanApi.HeartbeatResult? {
         val info = runCatching { deviceInfo() }.getOrNull()
         val active = activeLeg?.isActive() == true
-        val result = api.heartbeat(
+        return api.heartbeat(
             activeCall = active,
             appVersion = info?.appVersion ?: "unknown",
             androidSdk = info?.androidSdk ?: 0,
@@ -161,6 +193,9 @@ class MizanEndpoint(
             networkQuality = info?.networkQuality ?: "unknown",
             batteryOptimized = info?.batteryOptimized ?: false,
         )
+    }
+
+    private fun applyHeartbeat(result: MizanApi.HeartbeatResult?) {
         if (result != null) {
             consecutiveFailures = 0
             tenantSlug = result.tenantSlug.ifBlank { tenantSlug }
@@ -173,8 +208,9 @@ class MizanEndpoint(
             scheduleBeat(delay)
         } else {
             consecutiveFailures++
-            if (consecutiveFailures >= 2) setStatus(false, "Mizan server unreachable")
-            val delay = (10_000L * consecutiveFailures.coerceAtMost(6))
+            setStatus(false, "Mizan heartbeat failed")
+            val delay = (5_000L shl (consecutiveFailures - 1).coerceIn(0, 4)).coerceAtMost(60_000L)
+                + ThreadLocalRandom.current().nextLong(0, 2_500)
             scheduleBeat(delay)
         }
     }

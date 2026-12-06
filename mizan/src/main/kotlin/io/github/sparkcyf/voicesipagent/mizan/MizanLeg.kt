@@ -20,8 +20,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * One Mizan voice session as an outbound [io.github.sparkcyf.voicesipagent.voice.CallLeg].
- * Reservations and sockets are retried before the call is answered; after answer a
- * socket loss ends the call rather than leaving the caller in dead air.
+ * A pre-answer failure releases the ringing cellular leg through the bridge.
+ * Socket loss after answer settles the session.
  */
 class MizanLeg internal constructor(
     id: String,
@@ -38,7 +38,6 @@ class MizanLeg internal constructor(
     @Volatile private var apiUsed: MizanApi? = null
     private val settled = AtomicBoolean(false)
     private val answered = AtomicBoolean(false)
-    private val attempts = AtomicInteger(0)
     private val writerQueue = ArrayBlockingQueue<ByteArray>(25)
     private val writerRunning = AtomicBoolean(false)
     @Volatile private var writer: Thread? = null
@@ -69,20 +68,21 @@ class MizanLeg internal constructor(
         when (val reserved = api.reserveCall()) {
             is MizanApi.ReserveResult.Failed -> {
                 endpoint.log("mizan reservation failed: ${reserved.reason}")
-                retryOrFail(reserved.reason, reserved.retryable)
+                endpoint.event("fallback-${java.util.UUID.randomUUID()}", "gateway_fallback", null, null, null)
+                finish(HangupCause.UNAVAILABLE, "reservation_failed")
             }
             is MizanApi.ReserveResult.Ok -> open(reserved.ticket)
         }
     }
 
+    @Synchronized
     private fun open(ticket: MizanApi.Ticket) {
-        if (stopping) { apiUsed?.endCall(ticket.sessionId); return }
+        if (stopping) { worker.execute { apiUsed?.endCall(ticket.sessionId) }; return }
         this.ticket = ticket
         endpoint.setTenant(ticket.tenantSlug)
         transition(LegState.RINGING)
         val ws = apiUsed?.openSocket(ticket, Listener())
         if (ws == null) {
-            apiUsed?.endCall(ticket.sessionId)
             failSession("invalid WebSocket URL")
             return
         }
@@ -95,6 +95,7 @@ class MizanLeg internal constructor(
         }, READY_TIMEOUT_SECONDS, TimeUnit.SECONDS)
     }
 
+    @Synchronized
     private fun becomeReady() {
         if (settled.get() || answered.getAndSet(true)) return
         readyTimeout?.cancel(false)
@@ -116,7 +117,6 @@ class MizanLeg internal constructor(
         if (transition(LegState.CONNECTED)) {
             publishMedia(media)
             endpoint.log("mizan session ready (${current.tenantSlug})")
-            endpoint.event("answered-${current.sessionId}", "call_answered", current.sessionId, "connected", null)
         }
     }
 
@@ -127,9 +127,11 @@ class MizanLeg internal constructor(
                 while (writerRunning.get()) {
                     val bytes = writerQueue.poll(200, TimeUnit.MILLISECONDS) ?: continue
                     val ws = socket ?: break
-                    if (!ws.send(ByteString.of(*bytes))) {
+                    if (ws.queueSize() >= 16_000L) {
                         uplinkDrops.incrementAndGet()
-                        Thread.sleep(20)
+                    } else if (!ws.send(ByteString.of(*bytes))) {
+                        failSession("socket_send_failed")
+                        break
                     }
                 }
             } catch (_: InterruptedException) {
@@ -144,35 +146,12 @@ class MizanLeg internal constructor(
         socket?.send(json.toString())
     }
 
-    private fun retryOrFail(reason: String, retryable: Boolean) {
-        val attempt = attempts.incrementAndGet()
-        if (retryable && attempt <= MAX_PRE_ANSWER_RETRIES && !settling()) {
-            val delay = 700L * attempt
-            endpoint.log("mizan connect retry $attempt in ${delay}ms")
-            scheduler.schedule({ attempt() }, delay, TimeUnit.MILLISECONDS)
-            return
-        }
-        endpoint.event("missed-${id}-$attempt", "call_missed", null, "gateway_unavailable", reason)
-        finish(HangupCause.UNAVAILABLE, "reservation_failed")
-    }
-
+    @Synchronized
     private fun failSession(reason: String) {
         if (settled.get()) return
-        val current = ticket
-        val attempt = attempts.incrementAndGet()
-        if (current != null) endpoint.event("provider-${current.sessionId}-$attempt", "provider_error",
-            current.sessionId, "socket", reason)
-        if (attempt <= MAX_PRE_ANSWER_RETRIES && !answered.get()) {
-            closeSocket()
-            port?.clearDownlink()
-            current?.let { apiUsed?.endCall(it.sessionId) }
-            scheduler.schedule({ attempt() }, 800L * attempt, TimeUnit.MILLISECONDS)
-            return
-        }
-        finish(HangupCause.NETWORK_ERROR, "socket_failure")
+        ticket?.let { endpoint.event("provider-${it.sessionId}", "provider_error", it.sessionId, null, null) }
+        finish(HangupCause.NETWORK_ERROR, reason)
     }
-
-    private fun settling(): Boolean = stopping || settled.get() || state == LegState.ENDED
 
     private fun closeSocket() {
         readyTimeout?.cancel(false)
@@ -184,11 +163,13 @@ class MizanLeg internal constructor(
         runCatching { ws?.close(1000, "session ended") }
     }
 
+    @Synchronized
     private fun finish(cause: HangupCause, outcome: String) {
         if (!settled.compareAndSet(false, true)) return
         stopping = true
         readyTimeout?.cancel(false)
         closeSocket()
+        writerQueue.clear()
         port?.clearDownlink()
         port = null
         publishMedia(null)
@@ -196,7 +177,7 @@ class MizanLeg internal constructor(
         transition(LegState.ENDED, cause)
         endpoint.onLegEnded(this)
         if (current != null) {
-            endpoint.event("ended-${current.sessionId}", "call_ended", current.sessionId, outcome, cause.name)
+            endpoint.event("ended-${current.sessionId}", "call_outcome", current.sessionId, outcome, cause.name)
             worker.execute { apiUsed?.endCall(current.sessionId) }
         }
     }
@@ -212,12 +193,17 @@ class MizanLeg internal constructor(
     override fun answer() = Unit
 
     override fun hangup(cause: HangupCause) {
-        stopping = true
-        closeSocket()
         finish(cause, "local_hangup")
     }
 
     override fun sendDtmf(digit: Char, durationMs: Int) = Unit
+
+    private fun finishAfterPlayback(deadline: Long) {
+        if (settled.get()) return
+        if (port?.hasQueuedAudio() == true && android.os.SystemClock.elapsedRealtime() < deadline) {
+            scheduler.schedule({ finishAfterPlayback(deadline) }, 100, TimeUnit.MILLISECONDS)
+        } else finish(HangupCause.NORMAL, "agent_end")
+    }
 
     private inner class Listener : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -233,14 +219,26 @@ class MizanLeg internal constructor(
                     "status" -> {
                         when (json.optString("status")) {
                             "ready" -> becomeReady()
+                            "speaking" -> port?.beginReply()
+                            "audio_sent", "audio_incomplete" -> port?.finishReply()
+                            "audio_unavailable", "stt_unavailable" -> ticket?.let {
+                                endpoint.event("provider-${it.sessionId}-${json.optString("status")}",
+                                    "provider_error", it.sessionId, null, null)
+                            }
                             "error" -> endpoint.log("mizan status error")
                         }
                     }
+                    "control" -> {
+                        if (json.optString("command") == "end_call") finishAfterPlayback(
+                            android.os.SystemClock.elapsedRealtime() + 30_000,
+                        )
+                    }
                     "error" -> {
                         endpoint.log("mizan agent error")
-                        if (!answered.get()) failSession("agent_error")
+                        failSession("agent_error")
                     }
                     "handoff" -> {
+                        if (json.optString("status") != "human_required") return
                         val current = ticket
                         endpoint.log("mizan requested human intervention")
                         current?.let {
@@ -256,7 +254,7 @@ class MizanLeg internal constructor(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            if (settled.get()) return
+            if (settled.get() || bytes.size > 512 * 1024) return
             val decoded = AudioPacketDecoder.decode(bytes.toByteArray())
             if (decoded == null) {
                 endpoint.log("mizan audio packet could not be decoded")
@@ -270,6 +268,11 @@ class MizanLeg internal constructor(
             if (!settled.get()) failSession("socket_failure")
         }
 
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, "acknowledged")
+            if (!settled.get()) finish(HangupCause.NORMAL, "socket_closed_$code")
+        }
+
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
             if (!settled.get()) finish(HangupCause.NORMAL, "socket_closed_$code")
         }
@@ -277,6 +280,5 @@ class MizanLeg internal constructor(
 
     private companion object {
         const val READY_TIMEOUT_SECONDS = 12L
-        const val MAX_PRE_ANSWER_RETRIES = 2
     }
 }

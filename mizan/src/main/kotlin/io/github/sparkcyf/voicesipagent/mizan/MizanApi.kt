@@ -42,7 +42,7 @@ class MizanApi(
             val text = runCatching { r.body?.string().orEmpty() }.getOrDefault("")
             if (!r.isSuccessful) {
                 val retryable = r.code >= 500
-                return ReserveResult.Failed(reason(r.code, text), retryable)
+                return ReserveResult.Failed("HTTP ${r.code}", retryable)
             }
             return runCatching {
                 val json = JSONObject(text)
@@ -109,8 +109,10 @@ class MizanApi(
     }
 
     fun openSocket(ticket: Ticket, listener: okhttp3.WebSocketListener): WebSocket? {
-        val url = runCatching { credentials.serverUrl.toHttpUrl().resolve(ticket.wsPath) }.getOrNull() ?: return null
-        if (url.scheme != "https") return null
+        val base = runCatching { credentials.serverUrl.toHttpUrl() }.getOrNull() ?: return null
+        val url = base.resolve(ticket.wsPath) ?: return null
+        if (url.scheme != "https" || url.host != base.host || url.port != base.port ||
+            !url.encodedPath.startsWith("/agents/mizan-voice-agent/")) return null
         val request = Request.Builder()
             .url(url)
             .header("Origin", ticket.origin)
@@ -140,11 +142,6 @@ class MizanApi(
         }.getOrNull()
     }
 
-    private fun reason(code: Int, body: String): String {
-        val server = runCatching { JSONObject(body).optString("error") }.getOrDefault("")
-        return if (server.isBlank()) "HTTP $code" else "${server.take(120)} (HTTP $code)"
-    }
-
     private fun sanitize(value: String): String = value
         .replace(Regex("\\+?\\d[\\d\\s()-]{6,}\\d"), "[number]")
         .replace(Regex("[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}", RegexOption.IGNORE_CASE), "[email]")
@@ -165,15 +162,19 @@ class MizanApi(
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
-            .callTimeout(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .build()
 
         fun defaultWebSocketClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .pingInterval(20, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
             .build()
     }
 }

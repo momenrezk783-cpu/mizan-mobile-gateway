@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -98,8 +99,9 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Voice SIP Agent", style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
         val cur by rt.settingsFlow.collectAsState()
+        if (BuildConfig.MIZAN_EDITION) MizanEnrollmentSection(rt, cur.takeover || h.calls.count > 0 || h.session != null)
         Section("Takeover") {
             Toggle("Take over calls", cur.takeover, setTakeover) {
                 when {
@@ -107,7 +109,9 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
                     h.takeoverOnPending -> "Turning on after current calls end"
                     h.dialerChangeRunning -> "Changing the default dialer"
                     h.dialerChangePending -> if (h.dialerChangeAcquire) "Waiting to become the default dialer" else "Waiting to restore your previous dialer"
-                    cur.takeover -> if (h.cellularReady && !h.loopbackTest) "Ready to bridge calls to the PBX" else h.readinessDetail
+                    cur.takeover -> if (h.cellularReady && !h.loopbackTest) {
+                        if (BuildConfig.MIZAN_EDITION) "Ready to route incoming calls to Mizan" else "Ready to bridge calls to the PBX"
+                    } else h.readinessDetail
                     h.holdsDialer && cur.keepDefaultDialer -> "Gateway off; this app remains the default phone app"
                     h.holdsDialer -> "Gateway off; dialer restoration needs attention"
                     else -> "Gateway off; calls stay with your dialer"
@@ -169,7 +173,7 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
                 if (h.takeover) "${h.shizuku} ${h.shizukuDetail}" else "Stopped while takeover is off")
             Check("Call audio access", h.audioReady)
             Check("Doze allowlisted", p?.get(HealthKeys.DOZE_ALLOWLISTED) == true)
-            Check("SIP registration", h.sip.ready,
+            Check(if (BuildConfig.MIZAN_EDITION) "Mizan connection" else "SIP registration", h.sip.ready,
                 if (h.takeover) h.sip.detail else "Stopped while takeover is off")
             Text("SIM slots: " + h.sims.joinToString { "${it.slot} ${it.carrier}" }.ifEmpty { "none" },
                 style = MaterialTheme.typography.bodySmall)
@@ -184,7 +188,9 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
                 OutlinedButton(onClick = { rt.runSetup() },
                     enabled = actionsEnabled && h.shizuku == ShizukuConnector.State.CONNECTED) { Text("Re-run setup") }
                 OutlinedButton(onClick = { rt.restartSip() },
-                    enabled = actionsEnabled && cur.sipConfigured) { Text("Reconnect SIP") }
+                    enabled = actionsEnabled && (BuildConfig.MIZAN_EDITION || cur.sipConfigured)) {
+                    Text(if (BuildConfig.MIZAN_EDITION) "Reconnect to Mizan" else "Reconnect SIP")
+                }
             }
         }
         Section("Call") {
@@ -223,15 +229,17 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
                 }
             }
             Toggle("Echo incoming calls (test)", h.loopbackTest, { rt.setLoopbackTest(it) }) {
-                "While the gateway is on, answers incoming cellular calls and echoes the caller's audio instead of connecting the PBX. Changes apply after the current call ends."
+                "While the gateway is on, answers incoming cellular calls and echoes the caller's audio without contacting the voice server. Changes apply after the current call ends."
             }
             if (h.loopbackTest) {
                 Text("Echo test enabled", style = MaterialTheme.typography.titleSmall)
                 Button(onClick = { rt.setLoopbackTest(false) }) { Text("Disable echo test") }
             }
         }
-        SettingsSection(rt, editor)
-        ConfigFileSection(rt)
+        if (!BuildConfig.MIZAN_EDITION) {
+            SettingsSection(rt, editor)
+            ConfigFileSection(rt)
+        }
         var advanced by rememberSaveable { mutableStateOf(false) }
         OutlinedButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide advanced settings" else "Advanced settings") }
         if (advanced) {
@@ -300,6 +308,44 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
             Text(log.takeLast(60).reversed().joinToString("\n"), fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp, lineHeight = 14.sp)
         }
+    }
+}
+
+@Composable
+private fun MizanEnrollmentSection(rt: GatewayRuntime, locked: Boolean) {
+    val deviceId by rt.mizanDeviceId.collectAsState()
+    val message by rt.mizanEnrollmentMessage.collectAsState()
+    var server by remember { mutableStateOf("") }
+    var newDeviceId by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    Section("Connect this phone") {
+        Text(deviceId?.let { "Saved device: $it" } ?: "Add this phone's credentials from your Mizan account.")
+        if (locked) {
+            Text("Turn off takeover and end any calls to change the linked device.")
+        } else {
+            Field("Mizan HTTPS server", server, KeyboardType.Uri) { server = it }
+            Field("Device ID", newDeviceId) { newDeviceId = it }
+            OutlinedTextField(
+                value = secret,
+                onValueChange = { secret = it },
+                label = { Text("Device secret") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Button(
+                onClick = {
+                    rt.saveMizanDevice(server, newDeviceId, secret)
+                    secret = ""
+                },
+                enabled = server.isNotBlank() && newDeviceId.isNotBlank() && secret.isNotBlank(),
+            ) { Text("Save device") }
+            if (deviceId != null) {
+                OutlinedButton(onClick = { rt.clearMizanDevice() }) { Text("Remove from this phone") }
+            }
+        }
+        if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
     }
 }
 

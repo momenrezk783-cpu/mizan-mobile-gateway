@@ -48,7 +48,7 @@ class GatewayDialerService : GatewayInCallService() {
         val notification = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_gateway)
             .setContentTitle(if (incoming) "Incoming cellular call" else "Cellular call in progress")
-            .setContentText("Open gateway status or switch dialer for recovery")
+            .setContentText(if (BuildConfig.MIZAN_EDITION) "Open call controls" else "Open gateway status or switch dialer for recovery")
             .setCategory(Notification.CATEGORY_CALL)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true).setContentIntent(open)

@@ -16,13 +16,17 @@ class CallBridgeTest {
     private val sip = FakeEndpoint("sip")
     private lateinit var bridge: CallBridge
 
-    private fun build(config: GatewayConfig = GatewayConfig(cellularInboundTarget = "302")) {
+    private fun build(
+        config: GatewayConfig = GatewayConfig(cellularInboundTarget = "302"),
+        releaseUnansweredA: ((io.github.sparkcyf.voicesipagent.voice.CallLeg) -> Unit)? = null,
+    ) {
         bridge = CallBridge(
             sideA = cell,
             sideB = sip,
             routeAtoB = { config.cellularInboundTarget },
             routeBtoA = { it.target },
             config = config,
+            releaseUnansweredA = releaseUnansweredA,
             dialPolicyForA = { n -> if (n == "911") HangupCause.FORBIDDEN else null },
         )
         bridge.start()
@@ -88,6 +92,22 @@ class CallBridgeTest {
         settle()
         sip.dialed.single().remoteEnded(HangupCause.BUSY); settle()
         assertEquals(HangupCause.BUSY, a.endCause)
+    }
+
+    @Test
+    fun unavailableVoiceServiceReleasesUnansweredCellularCall() {
+        bridge.stop()
+        val released = mutableListOf<io.github.sparkcyf.voicesipagent.voice.CallLeg>()
+        build(releaseUnansweredA = { released += it })
+        val ringing = cell.incoming("13800001234")
+        settle()
+
+        sip.dialed.single().remoteEnded(HangupCause.UNAVAILABLE)
+        settle()
+
+        assertEquals(listOf(ringing), released)
+        assertTrue(ringing.actions.none { it.startsWith("hangup:") || it == "answer" })
+        assertNull(bridge.session)
     }
 
     @Test

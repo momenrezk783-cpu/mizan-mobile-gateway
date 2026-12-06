@@ -25,6 +25,7 @@ gives explicit permission to link pjproject with OpenSSL.
 |---|---|---|
 | Shizuku API / provider (`dev.rikka.shizuku`) | Apache-2.0 | https://github.com/RikkaApps/Shizuku-API |
 | Kotlin standard library, kotlinx.coroutines | Apache-2.0 | https://github.com/JetBrains/kotlin, https://github.com/Kotlin/kotlinx.coroutines |
+| OkHttp 4.12.0 and Okio | Apache-2.0 | https://square.github.io/okhttp/ and https://square.github.io/okio/ |
 | AndroidX (core, activity, Compose UI, Material 3) | Apache-2.0 | https://android.googlesource.com/platform/frameworks/support |
 
 The full text of the Apache License 2.0 is available at https://www.apache.org/licenses/LICENSE-2.0 and the

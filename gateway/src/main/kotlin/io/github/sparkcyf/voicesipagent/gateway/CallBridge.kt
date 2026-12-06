@@ -61,6 +61,7 @@ class CallBridge(
     private val routeBtoA: RouteTarget,
     private val config: GatewayConfig,
     private val dialPolicyForA: DialPolicy = DialPolicy { null },
+    private val releaseUnansweredA: ((CallLeg) -> Unit)? = null,
     private val log: (String) -> Unit = {},
 ) {
     private val executor: ScheduledExecutorService =
@@ -77,8 +78,8 @@ class CallBridge(
         private set
 
     fun start() {
-        sideA.setIncomingCallHandler { leg -> postIncoming(leg) { onInbound(leg, sideA, sideB, routeAtoB) } }
-        sideB.setIncomingCallHandler { leg -> postIncoming(leg) { onInbound(leg, sideB, sideA, routeBtoA) } }
+        sideA.setIncomingCallHandler { leg -> postIncoming(leg, releaseUnansweredA) { onInbound(leg, sideA, sideB, routeAtoB) } }
+        sideB.setIncomingCallHandler { leg -> postIncoming(leg, null) { onInbound(leg, sideB, sideA, routeBtoA) } }
     }
 
     fun stop() {
@@ -114,24 +115,29 @@ class CallBridge(
         false
     }
 
-    private fun postIncoming(leg: CallLeg, block: () -> Unit) {
+    private fun postIncoming(leg: CallLeg, release: ((CallLeg) -> Unit)?, block: () -> Unit) {
         // An endpoint may have captured this handler before stop removed it.
         if (stopping.get() || !post {
-            if (stopping.get()) leg.hangup(HangupCause.UNAVAILABLE) else block()
-        }) leg.hangup(HangupCause.UNAVAILABLE)
+            if (stopping.get()) rejectOrRelease(leg, HangupCause.UNAVAILABLE, release) else block()
+        }) rejectOrRelease(leg, HangupCause.UNAVAILABLE, release)
+    }
+
+    private fun rejectOrRelease(leg: CallLeg, cause: HangupCause, release: ((CallLeg) -> Unit)?) {
+        if (release == null) leg.hangup(cause) else release(leg)
     }
 
     private fun onInbound(leg: CallLeg, from: CallEndpoint, to: CallEndpoint, route: RouteTarget) {
         val busy = session
         if (busy != null) {
             log("busy with $busy; ${config.busyPolicy} new ${from.name} call")
-            if (config.busyPolicy == BusyPolicy.REJECT || from === sideB) leg.hangup(HangupCause.BUSY)
+            if (from === sideA && releaseUnansweredA != null) releaseUnansweredA.invoke(leg)
+            else if (config.busyPolicy == BusyPolicy.REJECT || from === sideB) leg.hangup(HangupCause.BUSY)
             return
         }
         val target = route.targetFor(leg)
         if (target.isNullOrEmpty()) {
             log("no route for ${from.name} call to ${redactNumber(leg.target)}")
-            leg.hangup(HangupCause.NOT_FOUND)
+            rejectOrRelease(leg, HangupCause.NOT_FOUND, if (from === sideA) releaseUnansweredA else null)
             return
         }
         if (to === sideA) {
@@ -232,7 +238,10 @@ class CallBridge(
         s.mediaTimer?.cancel(false)
         s.media?.stop()
         s.media = null
-        if (s.inbound.state != LegState.ENDED) s.inbound.hangup(cause)
+        if (s.inbound.state != LegState.ENDED) {
+            val release = if (s.origin == sideA.name && !s.inboundAnswerRequested) releaseUnansweredA else null
+            rejectOrRelease(s.inbound, cause, release)
+        }
         s.outbound?.let { if (it.state != LegState.ENDED) it.hangup(if (cause == HangupCause.CANCELLED) HangupCause.CANCELLED else cause) }
         log("$s ended: $cause")
         notifyChanged(s)
