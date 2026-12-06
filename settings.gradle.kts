@@ -19,7 +19,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "android-voice-sip-agent"
+rootProject.name = "MizanMobileGateway"
 
 // Pure JVM modules (no Android dependency; unit-testable on the host)
 include(":voice-api")
@@ -28,6 +28,7 @@ include(":gateway")
 
 // Android modules
 include(":telephony")
+include(":mizan")
 include(":privileged")
 include(":sip-pjsua2")
 include(":app")
