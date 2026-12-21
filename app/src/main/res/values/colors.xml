@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Palette derived from the Mizan brand mark and the voice gateway pages. -->
+    <color name="mizan_navy_deep">#FF071F35</color>
+    <color name="mizan_navy">#FF0B2D4B</color>
+    <color name="mizan_teal">#FF009090</color>
+    <color name="mizan_teal_bright">#FF30C0B0</color>
+    <color name="mizan_cyan">#FF7CE8F3</color>
+    <color name="mizan_cream">#FFF7F9FC</color>
+    <color name="mizan_ink">#FF18212F</color>
+    <color name="mizan_slate">#FF64748B</color>
+</resources>
