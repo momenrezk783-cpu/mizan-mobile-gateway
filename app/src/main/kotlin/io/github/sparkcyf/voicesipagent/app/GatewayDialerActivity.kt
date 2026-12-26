@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +32,7 @@ class GatewayDialerActivity : DialerRoleActivity() {
                 setShowWhenLocked(health.holdsDialer && health.calls.count > 0)
                 setTurnScreenOn(health.holdsDialer && health.calls.incoming)
             }
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(colorScheme = mizanColorScheme(isSystemInDarkTheme())) {
                 Scaffold { inset ->
                     Column(Modifier.fillMaxSize().padding(inset).padding(24.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)) {

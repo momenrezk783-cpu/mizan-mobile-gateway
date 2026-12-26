@@ -34,8 +34,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,7 +75,7 @@ class MainActivity : DialerRoleActivity() {
         editor.syncSaved(runtime.settings, runtime.pendingSettingsFlow.value)
         GatewayService.start(this)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
+            MaterialTheme(colorScheme = mizanColorScheme(isSystemInDarkTheme())) {
                 val message by roleMessage.collectAsState()
                 Scaffold { pad -> Screen(runtime, editor, Modifier.padding(pad), ::requestDialer, ::switchDialer,
                     ::chooseDialerInSettings, ::cancelDialerChange, ::setTakeoverFromUi, message) }
@@ -94,6 +92,7 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
     val directMuteIncompatible by rt.directMuteIncompatible.collectAsState()
     val pendingSettings by rt.pendingSettingsFlow.collectAsState()
     val log by AppLog.tail.collectAsState()
+    val context = LocalContext.current
     Column(
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -228,6 +227,13 @@ private fun Screen(rt: GatewayRuntime, editor: SipSettingsDraft, modifier: Modif
             if (h.loopbackTest) {
                 Text("Echo test enabled", style = MaterialTheme.typography.titleSmall)
                 Button(onClick = { rt.setLoopbackTest(false) }) { Text("Disable echo test") }
+            }
+            Toggle("Local assistant test (diagnostic)", h.localAssistantTest, { on -> rt.setLocalAssistantTest(on); if (on) MoonshineArabicModel.ensureLoaded(context) }) {
+                "While the gateway is on, answers incoming cellular calls using a diagnostic local audio pipeline instead of the PBX or echo test. Enabling this also downloads the Arabic Base ASR model."
+            }
+            if (h.localAssistantTest) {
+                Text("Local assistant test enabled", style = MaterialTheme.typography.titleSmall)
+                Button(onClick = { rt.setLocalAssistantTest(false) }) { Text("Disable local assistant test") }
             }
         }
         SettingsSection(rt, editor)
