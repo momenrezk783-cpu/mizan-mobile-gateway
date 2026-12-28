@@ -54,6 +54,7 @@ adb shell am broadcast -n $R --es op status            # one-line reply; full re
 adb shell am broadcast -n $R --es op takeover --ez on false
 adb shell am broadcast -n $R --es op earpiece-mute --ez on true
 adb shell am broadcast -n $R --es op loopback --ez on true   # inbound echo test; in-memory only, reset on reinstall
+adb shell am broadcast -n $R --es op local-assistant --ez on true   # inbound local-assistant diagnostic (in-memory only)
 adb shell am broadcast -n $R --es op provision --es user … --es password '…' --es target …   # only overwrites the given fields
 adb shell am broadcast -n $R --es op setup | sip-restart
 adb shell am broadcast -n $R --es op sip-stack --es stack pjsua2|builtin

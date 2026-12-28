@@ -75,9 +75,11 @@ and cancels pending role changes; cleanup does not acquire or restore a dialer r
 
 Advanced settings are collapsed by default. They contain call-access and cellular-audio choices, dialer-role
 acquisition and retention, system dialer settings, and diagnostics. **Mute call audio on this phone** is in
-Takeover, **Echo incoming calls (test)** is in Call, and **pjsip debug log** is in Settings. The log remains
-visible below Advanced. While takeover is on, echo testing answers incoming cellular calls and echoes the
-caller's audio, bypassing the PBX. Changes wait for current calls to end; **Disable echo test** restores normal bridging.
+Takeover, **Echo incoming calls (test)** and **Local assistant test (diagnostic)** are in Call, and
+**pjsip debug log** is in Settings. The log remains visible below Advanced. While takeover is on, echo testing
+answers incoming cellular calls and echoes the caller's audio, bypassing the PBX. Local assistant testing uses
+the diagnostic local audio pipeline instead of the PBX or echo. Changes wait for current calls to end;
+**Disable echo test** / **Disable local assistant test** restores normal bridging.
 
 Health indicators are neutral while off; setup and recovery controls require the gateway to be running.
 **Call access** appears in Takeover with dialer status and recovery actions. **Re-run setup** requires the
