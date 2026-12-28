@@ -18,7 +18,9 @@ android {
 }
 
 dependencies {
-    implementation(project(":agent-core"))
+    // api: AgentEngineFactory/AgentRuntime expose agent-core types (TaskEngine, ToolRegistry)
+    // to consumers such as :app.
+    api(project(":agent-core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     // Room/WorkManager versions declared inline so the shared catalog stays untouched
