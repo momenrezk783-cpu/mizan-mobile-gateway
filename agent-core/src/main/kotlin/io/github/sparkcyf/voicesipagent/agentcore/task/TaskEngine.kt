@@ -212,14 +212,19 @@ class TaskEngine(
     }
 
     suspend fun execute(spec: TaskSpec): ExecutionReport {
-        val job = currentCoroutineContext()[kotlinx.coroutines.Job]
-        if (job != null) activeJobs[spec.id] = job
+        // Steps run under a dedicated control Job so pause()/cancel() can stop
+        // execution without cancelling the caller's coroutine: a cancelled
+        // caller Job would force execute() to complete as cancelled instead of
+        // returning the persisted PAUSED/CANCELLED report.
+        val controlJob = kotlinx.coroutines.SupervisorJob(currentCoroutineContext()[kotlinx.coroutines.Job])
+        activeJobs[spec.id] = controlJob
         controlFlags.remove(spec.id)
         try {
-            return executeInternal(spec)
+            return kotlinx.coroutines.withContext(controlJob) { executeInternal(spec) }
         } finally {
-            if (job != null) activeJobs.remove(spec.id, job)
+            activeJobs.remove(spec.id, controlJob)
             controlFlags.remove(spec.id)
+            controlJob.cancel()
         }
     }
 
@@ -323,7 +328,9 @@ class TaskEngine(
                 store.save(StoredTask(spec, TaskState.RUNNING, states.toMap(), clockMs()))
             }
         } catch (e: CancellationException) {
-            // Job was cancelled by pause()/cancel() (or the calling scope). Persist honestly.
+            // Control Job was cancelled by pause()/cancel() (or the calling scope).
+            // Persist honestly under NonCancellable: the control Job is cancelled,
+            // so suspending persistence (e.g. Room IO) would otherwise re-throw.
             val control = controlFlags[spec.id]
             val isCancelled = control == Control.CANCEL
             // Interrupted RUNNING steps go back to PENDING so a resume re-runs them
@@ -333,19 +340,22 @@ class TaskEngine(
                     states[id] = result.copy(state = StepState.PENDING, error = "interrupted")
                 }
             }
-            if (isCancelled) {
-                spec.steps.forEach { step ->
-                    val st = states[step.id]?.state
-                    if (st == null || st == StepState.PENDING || st == StepState.WAITING_APPROVAL) {
-                        states[step.id] = StoredStepResult(step.id, StepState.CANCELLED)
+            return kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                if (isCancelled) {
+                    spec.steps.forEach { step ->
+                        val st = states[step.id]?.state
+                        if (st == null || st == StepState.PENDING || st == StepState.WAITING_APPROVAL) {
+                            states[step.id] = StoredStepResult(step.id, StepState.CANCELLED)
+                        }
                     }
+                    store.save(StoredTask(spec, TaskState.CANCELLED, states.toMap(), clockMs()))
+                    record(spec, null, GlassStatus.CANCELLED)
+                    report(spec, TaskState.CANCELLED, states, outputs)
+                } else {
+                    store.save(StoredTask(spec, TaskState.PAUSED, states.toMap(), clockMs()))
+                    report(spec, TaskState.PAUSED, states, outputs)
                 }
-                store.save(StoredTask(spec, TaskState.CANCELLED, states.toMap(), clockMs()))
-                record(spec, null, GlassStatus.CANCELLED)
-                return report(spec, TaskState.CANCELLED, states, outputs)
             }
-            store.save(StoredTask(spec, TaskState.PAUSED, states.toMap(), clockMs()))
-            return report(spec, TaskState.PAUSED, states, outputs)
         }
 
         val finalState = deriveFinalState(spec, states)
