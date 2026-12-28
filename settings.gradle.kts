@@ -25,6 +25,7 @@ rootProject.name = "MizanMobileGateway"
 include(":voice-api")
 include(":sip")
 include(":gateway")
+include(":agent-core")
 
 // Android modules
 include(":telephony")
