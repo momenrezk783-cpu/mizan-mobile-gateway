@@ -225,6 +225,7 @@ adb shell am broadcast -n $R --es op sip-stack --es stack pjsua2
 adb shell am broadcast -n $R --es op default-sim --es sim system   # 不带 X-VSA-SIMSLOT 时用哪张卡：system|refuse|<卡槽>
 adb shell am broadcast -n $R --es op sim-inbound --ei slot 0 --ez on false   # 卡 0 的来电不接管，留给手机
 adb shell am broadcast -n $R --es op loopback --ez on true   # 回声测试：蜂窝来电直接回声
+adb shell am broadcast -n $R --es op local-assistant --ez on true   # 内联诊断用的本机助手管道（仅内存）
 adb shell am broadcast -n $R --es op sip-debug --ez on true  # pjsip 详细日志
 adb shell am broadcast -n $R --es op provision --ez hold_sip false   # 未就绪时也保持注册
 adb shell am broadcast -n $R --es op provision --es tls_ca /sdcard/Android/data/io.github.sparkcyf.voicesipagent/files/pbx.pem   # 或 "system"

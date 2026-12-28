@@ -137,6 +137,7 @@ class GatewayService : Service() {
             !h.takeover && h.holdsDialer -> "Takeover off. Still your default phone app; change it in Settings."
             !h.takeover -> "Call takeover off"
             h.loopbackTest -> "Loopback test mode"
+            h.localAssistantTest -> "Local assistant test mode"
             // Shizuku pushes its binder to client apps on uid/activity transitions. A restarted
             // server may skip a running app, so opening the activity is the reconnect path.
             h.shizuku == ShizukuConnector.State.SHIZUKU_NOT_RUNNING -> "Shizuku is not running. Start Shizuku, then tap here to reconnect."

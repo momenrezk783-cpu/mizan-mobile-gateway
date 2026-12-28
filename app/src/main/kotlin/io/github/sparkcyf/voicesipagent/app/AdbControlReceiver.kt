@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * adb-only control (protected by the DUMP permission). Examples:
  *   adb shell am broadcast -n io.github.sparkcyf.voicesipagent/io.github.sparkcyf.voicesipagent.app.AdbControlReceiver --es op status
  *   ... --es op provision --es server pbx.example.org --ei port 5060 --es user gateway --es password '***' [--es target gateway]
- *   ... --es op setup | sip-restart | loopback --ez on true | takeover --ez on false
+ *   ... --es op setup | sip-restart | loopback --ez on true | local-assistant --ez on true | takeover --ez on false
  *   ... --es op earpiece-mute --ez on false
  *   ... --es op sip-stack --es stack pjsua2|builtin
  *   ... --es op default-sim --es sim system|refuse|<slot>   (SIM for PBX calls without X-VSA-SIMSLOT)
@@ -79,7 +79,7 @@ class AdbControlReceiver : BroadcastReceiver() {
     private fun parseCommand(context: Context, intent: Intent, op: String): (GatewayRuntime) -> (() -> String) {
         val allowed = when (op) {
             "status", "setup", "sip-restart" -> emptySet()
-            "loopback", "takeover", "earpiece-mute", "sip-debug" -> setOf("on")
+            "loopback", "takeover", "earpiece-mute", "sip-debug", "local-assistant" -> setOf("on")
             "sip-stack" -> setOf("stack")
             "default-sim" -> setOf("sim")
             "sim-inbound" -> setOf("slot", "on")
@@ -97,7 +97,7 @@ class AdbControlReceiver : BroadcastReceiver() {
             }
             "setup" -> { rt -> rt.runSetup(); rt::statusLine }
             "sip-restart" -> { rt -> rt.restartSip(); rt::statusLine }
-            "loopback", "takeover", "earpiece-mute", "sip-debug" -> {
+            "loopback", "takeover", "earpiece-mute", "sip-debug", "local-assistant" -> {
                 val on = intent.argument<Boolean>("on") ?: true
                 val action: (GatewayRuntime) -> (() -> String) = { rt ->
                     when (op) {
@@ -105,6 +105,7 @@ class AdbControlReceiver : BroadcastReceiver() {
                         "takeover" -> rt.setTakeover(on)
                         "earpiece-mute" -> rt.setMuteEarpiece(on)
                         "sip-debug" -> rt.setSipDebugLog(on)
+                        "local-assistant" -> rt.setLocalAssistantTest(on)
                     }
                     if (op == "earpiece-mute" || op == "sip-debug") rt::settingsLine else rt::statusLine
                 }

@@ -6,13 +6,15 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import io.github.sparkcyf.voicesipagent.agent.data.db.MizanDatabase
+import io.github.sparkcyf.voicesipagent.agent.AgentEngineFactory
+import io.github.sparkcyf.voicesipagent.agent.AgentRuntime
 import io.github.sparkcyf.voicesipagent.agent.data.store.RoomTaskStore
 
 /**
- * Milestone recovery pass: proves Room persistence + WorkManager scheduling
- * survive process death. Re-executing recoverable tasks needs the wired
- * engine (registry/policy live in :app) — that hook lands with the :agent
- * engine factory; until then this worker inventories recoverable work only.
+ * Recovery pass after process death: resumes persisted non-terminal tasks
+ * through the wired Task Engine. Tasks referencing unregistered tools are
+ * skipped (left recoverable for a later pass) instead of failing validation.
+ * Until :app initializes [AgentRuntime] with a registry, this is inventory-only.
  */
 class TaskRecoveryWorker(
     context: Context,
@@ -20,8 +22,13 @@ class TaskRecoveryWorker(
 ) : CoroutineWorker(context, params) {
 
     override suspend fun doWork(): Result {
+        val registry = AgentRuntime.registry ?: return Result.success()
         val db = MizanDatabase.getInstance(applicationContext)
-        RoomTaskStore(db.taskDao()).loadRecoverable()
+        val engine = AgentEngineFactory.create(applicationContext, registry)
+        for (task in RoomTaskStore(db.taskDao()).loadRecoverable()) {
+            if (task.spec.steps.any { registry.get(it.toolId) == null }) continue
+            runCatching { engine.execute(task.spec) }
+        }
         return Result.success()
     }
 }

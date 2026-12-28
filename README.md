@@ -246,6 +246,7 @@ adb shell am broadcast -n $R --es op sip-stack --es stack pjsua2
 adb shell am broadcast -n $R --es op default-sim --es sim system   # SIM without X-VSA-SIMSLOT: system|refuse|<slot>
 adb shell am broadcast -n $R --es op sim-inbound --ei slot 0 --ez on false   # leave SIM 0's incoming calls to the phone
 adb shell am broadcast -n $R --es op loopback --ez on true   # echo incoming cellular calls (test mode)
+adb shell am broadcast -n $R --es op local-assistant --ez on true   # inbound local-assistant diagnostic (in-memory only)
 adb shell am broadcast -n $R --es op sip-debug --ez on true  # verbose pjsip logging
 adb shell am broadcast -n $R --es op provision --ez hold_sip false   # stay registered while not ready
 adb shell am broadcast -n $R --es op provision --es tls_ca /sdcard/Android/data/io.github.sparkcyf.voicesipagent/files/pbx.pem   # or "system"

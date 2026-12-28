@@ -14,8 +14,10 @@ import android.app.role.RoleManager
 import android.Manifest
 import io.github.sparkcyf.voicesipagent.gateway.BridgeSession
 import io.github.sparkcyf.voicesipagent.gateway.CallBridge
+import io.github.sparkcyf.voicesipagent.gateway.DiagnosticLocalAudioPipeline
 import io.github.sparkcyf.voicesipagent.gateway.EchoEndpoint
 import io.github.sparkcyf.voicesipagent.gateway.GatewayConfig
+import io.github.sparkcyf.voicesipagent.gateway.LocalAssistantEndpoint
 import io.github.sparkcyf.voicesipagent.privileged.HealthKeys
 import io.github.sparkcyf.voicesipagent.privileged.AudioMethod
 import io.github.sparkcyf.voicesipagent.privileged.CallAccess
@@ -67,6 +69,7 @@ data class HealthState(
     val takeoverOnPending: Boolean = false,
     val inCallServiceBound: Boolean = false,
     val loopbackTest: Boolean = false,
+    val localAssistantTest: Boolean = false,
     val session: String? = null,
     val lastSetupLog: String = "",
     val holdsDialer: Boolean = false,
@@ -100,7 +103,8 @@ data class HealthState(
 /**
  * Owns every long-lived component and wires them together:
  * Shizuku -> privileged setup -> cellular endpoint readiness; settings -> SIP UA; both -> CallBridge.
- * The bridge's B side is the SIP UA normally, or [EchoEndpoint] in loopback-test mode.
+ * The bridge's B side is the SIP UA normally, [EchoEndpoint] in loopback-test mode, or
+ * [LocalAssistantEndpoint] in local assistant test mode.
  * Switching takeover off withdraws companion access and SIP, then restores the previous dialer
  * unless the user chose to retain the role. Role-qualified recovery components stay enabled.
  */
@@ -124,7 +128,7 @@ class GatewayRuntime private constructor(context: Context) {
     val dialerMessage: StateFlow<String> = _dialerMessage
 
     val shizuku = ShizukuConnector(app) { AppLog.i(it) }
-    private fun audioFormat() = if (settings.sipStack == SipStack.PJSUA2)
+    private fun audioFormat() = if (_health.value.localAssistantTest || settings.sipStack == SipStack.PJSUA2)
         PcmFormat.WIDEBAND else PcmFormat.NARROWBAND
 
     private val _directMuteIncompatible = MutableStateFlow(settingsStore.directMuteIncompatible())
@@ -154,6 +158,7 @@ class GatewayRuntime private constructor(context: Context) {
     private var sipSocketRelease = CompletableFuture.completedFuture(Unit)
     private var bridge: CallBridge? = null
     private var echo: EchoEndpoint? = null
+    private var localAssistant: LocalAssistantEndpoint? = null
     private var started = false
     private val _pendingSettings = MutableStateFlow<GatewaySettings?>(null)
     val pendingSettingsFlow: StateFlow<GatewaySettings?> = _pendingSettings
@@ -162,6 +167,7 @@ class GatewayRuntime private constructor(context: Context) {
         set(value) { _pendingSettings.value = value }
     private var restartPending = false
     private var loopbackPending: Boolean? = null
+    private var localAssistantPending: Boolean? = null
     private var setupPending = false
     private var foregroundRequested: Boolean? = null
     private var serviceToken: Any? = null
@@ -517,10 +523,10 @@ class GatewayRuntime private constructor(context: Context) {
             h.shizuku != ShizukuConnector.State.CONNECTED -> shizukuProblem(h.shizuku)
             !access -> c.accessProblem!!
             !audio -> "Selected call audio unavailable: ${h.privilegedDetail}"
-            !h.loopbackTest && !h.sip.ready -> "SIP unavailable: ${h.sip.detail}"
+            !h.loopbackTest && !h.localAssistantTest && !h.sip.ready -> "SIP unavailable: ${h.sip.detail}"
             else -> "Gateway ready"
         }
-        val ready = c.problem == null && (h.loopbackTest || h.sip.ready)
+        val ready = c.problem == null && (h.loopbackTest || h.localAssistantTest || h.sip.ready)
         val sims = cellular.sims.active()
         val systemSim = cellular.sims.slotOf(cellular.sims.defaultAccount())
         _health.update { it.copy(gatewayRunning = gatewayEnabled, callAccessReady = access,
@@ -580,8 +586,8 @@ class GatewayRuntime private constructor(context: Context) {
         if ((reason != null) == (sipHeld != null)) return
         AppLog.i(if (reason != null) "unregistering SIP: $reason" else "cellular side ready; registering SIP")
         startSip()
-        // The echo test bridge does not use SIP; keep it and any session it carries.
-        if (!_health.value.loopbackTest) rebuildBridge()
+        // The local test bridges do not use SIP; keep them and any session they carry.
+        if (!_health.value.loopbackTest && !_health.value.localAssistantTest) rebuildBridge()
         updateReadiness()
     }
 
@@ -865,8 +871,13 @@ class GatewayRuntime private constructor(context: Context) {
         bridge = null
         val previousEcho = echo
         echo = null
+        val previousLocalAssistant = localAssistant
+        localAssistant = null
         _health.update { it.copy(session = null) }
-        try { previous?.stop() } finally { previousEcho?.close() }
+        try { previous?.stop() } finally {
+            previousEcho?.close()
+            previousLocalAssistant?.close()
+        }
     }
 
     private fun rebuildBridge() {
@@ -879,7 +890,15 @@ class GatewayRuntime private constructor(context: Context) {
             return
         }
         val loopback = _health.value.loopbackTest
-        val sideB: CallEndpoint? = if (loopback) EchoEndpoint(format = audioFormat()).also { echo = it } else sip
+        val sideB: CallEndpoint? = when {
+            loopback -> EchoEndpoint(format = audioFormat()).also { echo = it }
+            _health.value.localAssistantTest -> LocalAssistantEndpoint(
+                pipeline = DiagnosticLocalAudioPipeline(format = audioFormat()),
+                format = audioFormat(),
+                answerDelayMs = 0,
+            ).also { localAssistant = it }
+            else -> sip
+        }
         if (sideB == null) {
             bridge = null
             AppLog.i("bridge idle: SIP not configured")
@@ -943,7 +962,7 @@ class GatewayRuntime private constructor(context: Context) {
         // A new edit can arrive after Telecom reports idle but before its deferred-change task.
         // This commit already includes the queued edits; do not replay their older snapshot later.
         pendingSettings = null
-        _health.update { it.copy(settingsPending = setupPending || restartPending || loopbackPending != null) }
+        _health.update { it.copy(settingsPending = setupPending || restartPending || loopbackPending != null || localAssistantPending != null) }
         settingsStore.save(new)
         _settings.value = new
         AppLog.i("settings saved ($new)")
@@ -1041,6 +1060,15 @@ class GatewayRuntime private constructor(context: Context) {
         updateReadiness()
     }
 
+    fun setLocalAssistantTest(on: Boolean) = worker.execute {
+        if (hasActiveWork()) { localAssistantPending = on; _health.update { it.copy(settingsPending = true) }; return@execute }
+        if (_health.value.localAssistantTest == on) return@execute
+        _health.update { it.copy(localAssistantTest = on) }
+        AppLog.i("local assistant test ${if (on) "ON: inbound cellular calls use the diagnostic local pipeline" else "OFF"}")
+        rebuildBridge()
+        updateReadiness()
+    }
+
     fun restartSip() = worker.execute {
         if (hasActiveWork()) { restartPending = true; _health.update { it.copy(settingsPending = true) }; return@execute }
         startSip()
@@ -1058,9 +1086,12 @@ class GatewayRuntime private constructor(context: Context) {
         restartPending = false
         val loopback = loopbackPending
         loopbackPending = null
+        val localAssistant = localAssistantPending
+        localAssistantPending = null
         _health.update { it.copy(settingsPending = false) }
         if (queued != null) applySettingsNow(queued.copy(takeover = settings.takeover))
         if (loopback != null) setLoopbackTest(loopback)
+        if (localAssistant != null) setLocalAssistantTest(localAssistant)
         if (restart) restartSip()
         configureCallAccess()
         updateReadiness()
@@ -1084,7 +1115,7 @@ class GatewayRuntime private constructor(context: Context) {
             " sip=${if (h.sip.ready) "ready" else "down"} (${h.sip.detail}) stack=${settings.sipStack.id}" +
             " shizuku=${h.shizuku} audio_method=${settings.audioMethod}:${audioMethodName(settings.audioMethod)}" +
             " audioReady=${h.audioReady} tap=${if (audio.active) audio.backend else "idle"}" +
-            " earpiece_mute=${onOff(settings.muteEarpiece)} loopback=${onOff(h.loopbackTest)}" +
+            " earpiece_mute=${onOff(settings.muteEarpiece)} loopback=${onOff(h.loopbackTest)} local_assistant=${onOff(h.localAssistantTest)}" +
             " sims=${h.sims.joinToString(",").ifEmpty { "none" }} default_sim=${defaultSimLabel(h)}" +
             " inbound_off=${inboundOffLabel(settings)}" +
             " calls=${h.calls.summary}" + (if (h.settingsPending) " settingsPending" else "")
@@ -1139,7 +1170,7 @@ class GatewayRuntime private constructor(context: Context) {
                 " inboundOff=${inboundOffLabel(settings)}" +
                 (h.simWarning?.let { " warning=$it" } ?: ""))
             appendLine("calls=${h.calls.summary} settingsPending=${h.settingsPending}")
-            appendLine("loopback=${h.loopbackTest} session=${h.session}")
+            appendLine("loopback=${h.loopbackTest} local_assistant=${onOff(h.localAssistantTest)} session=${h.session}")
             appendLine("callAudio=${callAudioStatus.value}")
             shizuku.service?.let { appendLine("tap=${runCatching { it.audioStats() }.getOrDefault("?")}") }
         }
