@@ -30,6 +30,7 @@ include(":agent-core")
 // Android modules
 include(":telephony")
 include(":mizan")
+include(":agent")
 include(":privileged")
 include(":sip-pjsua2")
 include(":app")
