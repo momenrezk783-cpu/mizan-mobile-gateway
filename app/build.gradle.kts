@@ -64,6 +64,7 @@ dependencies {
     implementation(project(":telephony"))
     implementation(project(":privileged"))
     implementation(project(":mizan"))
+    implementation(project(":agent"))
     // Declared by this module's manifest; keep it on the app compile classpath for lint.
     implementation(libs.shizuku.provider)
 
